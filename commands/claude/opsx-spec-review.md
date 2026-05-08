@@ -21,3 +21,5 @@ Summarize:
 - Full report path
 
 Do not implement until the spec review gate passes or the user explicitly overrides it.
+
+For English output, add `--lang en --skills review-skills-en`.

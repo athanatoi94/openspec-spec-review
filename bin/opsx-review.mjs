@@ -7,7 +7,7 @@ import path from "node:path";
 import process from "node:process";
 import { promisify } from "node:util";
 
-import { buildCodeReviewPrompt, buildPrompt, extractJsonPayload, normalizeReview, runCodex } from "../lib/review-core.mjs";
+import { buildCodeReviewPrompt, buildPrompt, extractJsonPayload, normalizeReview, runCodex, runOpenAICompatible } from "../lib/review-core.mjs";
 
 const FLOW_ALIASES = {
   requirement: "需求准入",
@@ -27,6 +27,7 @@ const execFileAsync = promisify(execFile);
 function usage() {
   return `Usage:
   opsx-review init [--root <dir>]
+  opsx-review install-global [--tools cursor,codex,claude,deepseek]
   opsx-review spec_review --change <change-id> [--flow requirement|technical|testcase]
   opsx-review code_review --change <change-id> [--base <ref>] [--head <ref>]
   opsx-review --change <change-id> [--flow requirement|technical|testcase]
@@ -34,13 +35,16 @@ function usage() {
 
 Options:
   init                 Install command templates, skills, and npm script into target root.
+  install-global       Install user-level command templates when supported by the tool.
   spec_review          Review OpenSpec documents before implementation.
   code_review          Review code changes against an OpenSpec change.
+  --tools <list>       Tools for install-global. Defaults to cursor,codex,claude,deepseek.
   --change <id>        Review openspec/changes/<id> as one spec bundle.
   --file <path>        Review a single markdown/text file. Can be repeated.
   --root <dir>         Target project root. Defaults to current working directory.
   --flow <flow>        requirement, technical, testcase, or Chinese flow name.
   --skills <dir>       Append markdown files in a skills directory.
+  --lang <zh|en>       Output language. Defaults to zh.
   --project-path <dir> Add target project context for technical review.
   --diff <path>        Read a pre-generated diff file for code_review.
   --base <ref>         Git base ref for code_review. Defaults to HEAD when omitted.
@@ -48,7 +52,11 @@ Options:
   --staged             Review staged changes with git diff --cached.
   --out <path>         Write structured JSON result. Defaults beside the reviewed change.
   --report <path>      Write markdown report. Defaults beside JSON output.
-  --strict             Exit 1 unless decision is 准入.
+  --runner <runner>    codex, deepseek, local-deepseek, or openai-compatible. Defaults to codex.
+  --api-base <url>     Chat completions API base for openai-compatible runners.
+  --api-key <key>      API key. Defaults to DEEPSEEK_API_KEY or OPENAI_API_KEY.
+  --model <name>       Model for openai-compatible runners.
+  --strict             Exit 1 unless decision_status is pass.
 `;
 }
 
@@ -58,6 +66,7 @@ function parseArgs(argv) {
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
     if (arg === "init") options.command = "init";
+    else if (["install-global", "global-init", "init-global"].includes(arg)) options.command = "install_global";
     else if (["spec_review", "spec-review", "review"].includes(arg)) options.command = "spec_review";
     else if (["code_review", "code-review"].includes(arg)) options.command = "code_review";
     else if (arg === "--help" || arg === "-h") options.help = true;
@@ -68,16 +77,27 @@ function parseArgs(argv) {
     else if (arg === "--root") options.root = argv[++index];
     else if (arg === "--flow") options.flow = argv[++index];
     else if (arg === "--skills") options.skillsDir = argv[++index];
+    else if (arg === "--lang" || arg === "--locale") options.lang = argv[++index];
     else if (arg === "--project-path") options.projectPath = argv[++index];
     else if (arg === "--diff") options.diff = argv[++index];
     else if (arg === "--base") options.base = argv[++index];
     else if (arg === "--head") options.head = argv[++index];
     else if (arg === "--out") options.out = argv[++index];
     else if (arg === "--report") options.report = argv[++index];
+    else if (arg === "--tools") options.tools = argv[++index];
+    else if (arg === "--runner") options.runner = argv[++index];
+    else if (arg === "--api-base") options.apiBase = argv[++index];
+    else if (arg === "--api-key") options.apiKey = argv[++index];
+    else if (arg === "--model") options.model = argv[++index];
     else throw new Error(`未知参数：${arg}`);
   }
 
   return options;
+}
+
+function normalizeLang(lang) {
+  if (["en", "en-us", "english"].includes(String(lang || "").toLowerCase())) return "en";
+  return "zh";
 }
 
 function resolveFlow(flow) {
@@ -145,9 +165,11 @@ async function readChangeBundle(changeId, rootDir) {
   };
 }
 
-async function readSkills(skillsDir, rootDir) {
-  if (!skillsDir) return "";
-  const files = await listMarkdownFiles(resolveFromRoot(skillsDir, rootDir));
+async function readSkills(skillsDir, rootDir, lang = "zh") {
+  const resolvedSkillsDir = skillsDir
+    ? resolveFromRoot(skillsDir, rootDir)
+    : path.join(PACKAGE_DIR, lang === "en" ? "review-skills-en" : "review-skills");
+  const files = await listMarkdownFiles(resolvedSkillsDir);
   const blocks = await Promise.all(files.map(readFileBlock));
   return blocks.join("\n\n---\n\n");
 }
@@ -205,6 +227,45 @@ async function copyDirectory(sourceDir, targetDir) {
   }
 }
 
+function homeDir() {
+  return process.env.HOME || process.env.USERPROFILE;
+}
+
+function parseTools(tools) {
+  return new Set(
+    String(tools || "cursor,codex,claude,deepseek")
+      .split(",")
+      .map((tool) => tool.trim().toLowerCase())
+      .filter(Boolean),
+  );
+}
+
+async function copyCommandSet(sourceTool, targetDir) {
+  await mkdir(targetDir, { recursive: true });
+  await copyDirectory(path.join(PACKAGE_DIR, "commands", sourceTool), targetDir);
+}
+
+function toGlobalTemplate(content) {
+  return content
+    .replaceAll("npm run openspec:spec-review -- --change <change-id> --flow <flow> --skills review-skills --strict", "opsx-review spec_review --change <change-id> --flow <flow> --strict")
+    .replaceAll("npm run openspec:code-review -- --change <change-id> --base main --skills review-skills --strict", "opsx-review code_review --change <change-id> --base main --strict")
+    .replaceAll("npm run openspec:code-review -- --change <change-id> --staged --skills review-skills --strict", "opsx-review code_review --change <change-id> --staged --strict")
+    .replaceAll("npm run openspec:code-review -- --change <change-id> --diff <path> --skills review-skills --strict", "opsx-review code_review --change <change-id> --diff <path> --strict")
+    .replaceAll("For English output, add `--lang en --skills review-skills-en`.", "For English output, add `--lang en`. The CLI uses packaged English review skills by default.");
+}
+
+async function copyGlobalCommandSet(sourceTool, targetDir) {
+  const sourceDir = path.join(PACKAGE_DIR, "commands", sourceTool);
+  const files = await listMarkdownFiles(sourceDir);
+  await mkdir(targetDir, { recursive: true });
+
+  for (const file of files) {
+    const targetPath = path.join(targetDir, path.relative(sourceDir, file));
+    await mkdir(path.dirname(targetPath), { recursive: true });
+    await writeFile(targetPath, toGlobalTemplate(await readFile(file, "utf8")), "utf8");
+  }
+}
+
 async function writePackageScript(rootDir) {
   const packagePath = path.join(rootDir, "package.json");
   let pkg = { private: true };
@@ -227,17 +288,22 @@ async function initProject(rootDir) {
   await mkdir(path.join(rootDir, "openspec"), { recursive: true });
   await mkdir(path.join(rootDir, ".codex", "prompts"), { recursive: true });
   await mkdir(path.join(rootDir, ".claude", "commands"), { recursive: true });
+  await mkdir(path.join(rootDir, ".cursor", "commands"), { recursive: true });
 
   await copyDirectory(path.join(PACKAGE_DIR, "review-skills"), path.join(rootDir, "review-skills"));
+  await copyDirectory(path.join(PACKAGE_DIR, "review-skills-en"), path.join(rootDir, "review-skills-en"));
   await copyFile(path.join(PACKAGE_DIR, "commands", "codex", "opsx-review.md"), path.join(rootDir, ".codex", "prompts", "opsx-review.md"));
   await copyFile(path.join(PACKAGE_DIR, "commands", "codex", "opsx-spec-review.md"), path.join(rootDir, ".codex", "prompts", "opsx-spec-review.md"));
   await copyFile(path.join(PACKAGE_DIR, "commands", "codex", "opsx-code-review.md"), path.join(rootDir, ".codex", "prompts", "opsx-code-review.md"));
   await copyFile(path.join(PACKAGE_DIR, "commands", "claude", "opsx-review.md"), path.join(rootDir, ".claude", "commands", "opsx-review.md"));
   await copyFile(path.join(PACKAGE_DIR, "commands", "claude", "opsx-spec-review.md"), path.join(rootDir, ".claude", "commands", "opsx-spec-review.md"));
   await copyFile(path.join(PACKAGE_DIR, "commands", "claude", "opsx-code-review.md"), path.join(rootDir, ".claude", "commands", "opsx-code-review.md"));
+  await copyFile(path.join(PACKAGE_DIR, "commands", "cursor", "opsx-review.md"), path.join(rootDir, ".cursor", "commands", "opsx-review.md"));
+  await copyFile(path.join(PACKAGE_DIR, "commands", "cursor", "opsx-spec-review.md"), path.join(rootDir, ".cursor", "commands", "opsx-spec-review.md"));
+  await copyFile(path.join(PACKAGE_DIR, "commands", "cursor", "opsx-code-review.md"), path.join(rootDir, ".cursor", "commands", "opsx-code-review.md"));
   await writeFile(
     path.join(rootDir, "openspec", "OPSX_REVIEW.md"),
-    `# OPSX Review\n\nThis project is configured to use \`opsx-review\` as OpenSpec review gates.\n\n## Spec Review\n\n\`/opsx:spec_review\` reviews OpenSpec documents before implementation.\n\n\`\`\`bash\nnpm run openspec:spec-review -- --change <change-id> --flow requirement --skills review-skills --strict\n\`\`\`\n\n## Code Review\n\n\`/opsx:code_review\` reviews code changes against the OpenSpec change.\n\n\`\`\`bash\nnpm run openspec:code-review -- --change <change-id> --base main --skills review-skills --strict\n\`\`\`\n`,
+    `# OPSX Review\n\nThis project is configured to use \`opsx-review\` as OpenSpec review gates.\n\nFor English reports, add \`--lang en --skills review-skills-en\`.\n\n## Spec Review\n\n\`/opsx:spec_review\` reviews OpenSpec documents before implementation.\n\n\`\`\`bash\nnpm run openspec:spec-review -- --change <change-id> --flow requirement --skills review-skills --strict\n\`\`\`\n\n## Code Review\n\n\`/opsx:code_review\` reviews code changes against the OpenSpec change.\n\n\`\`\`bash\nnpm run openspec:code-review -- --change <change-id> --base main --skills review-skills --strict\n\`\`\`\n`,
     "utf8",
   );
   await writePackageScript(rootDir);
@@ -246,7 +312,73 @@ async function initProject(rootDir) {
   console.log("Try: npm run openspec:spec-review -- --help");
 }
 
-function toMarkdownReport({ review, sourceLabel, title = "Spec Review Report" }) {
+async function installGlobal(options) {
+  const home = homeDir();
+  if (!home) throw new Error("Cannot resolve home directory for global install.");
+
+  const tools = parseTools(options.tools);
+  const installed = [];
+
+  if (tools.has("cursor")) {
+    await copyGlobalCommandSet("cursor", path.join(home, ".cursor", "commands"));
+    installed.push("~/.cursor/commands");
+  }
+
+  if (tools.has("codex")) {
+    await copyGlobalCommandSet("codex", path.join(home, ".codex", "prompts"));
+    installed.push("~/.codex/prompts");
+  }
+
+  if (tools.has("claude")) {
+    await copyGlobalCommandSet("claude", path.join(home, ".claude", "commands"));
+    installed.push("~/.claude/commands");
+  }
+
+  if (tools.has("deepseek")) {
+    await copyCommandSet("deepseek", path.join(home, ".opsx-review", "commands", "deepseek"));
+    installed.push("~/.opsx-review/commands/deepseek");
+  }
+
+  console.log("Installed OPSX global command templates:");
+  for (const target of installed) console.log(`- ${target}`);
+  console.log("CLI is available globally after: npm install -g @athanatoi94/opsx-review");
+}
+
+function resolveRunnerConfig(options) {
+  const runner = String(options.runner || process.env.OPSX_REVIEW_RUNNER || "codex").toLowerCase();
+
+  if (runner === "codex") {
+    return { runner };
+  }
+
+  if (runner === "deepseek") {
+    return {
+      runner,
+      apiBase: options.apiBase || process.env.DEEPSEEK_API_BASE || "https://api.deepseek.com/v1",
+      apiKey: options.apiKey || process.env.DEEPSEEK_API_KEY || process.env.OPENAI_API_KEY || "",
+      model: options.model || process.env.DEEPSEEK_MODEL || "deepseek-chat",
+    };
+  }
+
+  if (["local-deepseek", "openai-compatible", "openai"].includes(runner)) {
+    return {
+      runner,
+      apiBase: options.apiBase || process.env.OPSX_API_BASE || process.env.OPENAI_BASE_URL || process.env.OPENAI_API_BASE || "",
+      apiKey: options.apiKey || process.env.OPSX_API_KEY || process.env.OPENAI_API_KEY || "",
+      model: options.model || process.env.OPSX_MODEL || process.env.OPENAI_MODEL || "",
+    };
+  }
+
+  throw new Error(`未知 runner：${runner}`);
+}
+
+async function runReviewPrompt(prompt, options) {
+  const runnerConfig = resolveRunnerConfig(options);
+  if (runnerConfig.runner === "codex") return runCodex(prompt);
+  return runOpenAICompatible(prompt, runnerConfig);
+}
+
+function toMarkdownReport({ review, sourceLabel, title = "Spec Review Report", lang = "zh" }) {
   const dimensions = review.dimensionScores
     .map((item) => `| ${item.label} | ${item.score} |`)
     .join("\n");
@@ -264,14 +396,19 @@ function toMarkdownReport({ review, sourceLabel, title = "Spec Review Report" })
     )
     .join("\n\n");
 
-  const list = (items) => (items.length ? items.map((item) => `- ${item}`).join("\n") : "- 无");
+  const emptyText = lang === "en" ? "None" : "无";
+  const labels = lang === "en"
+    ? { source: "Source", decision: "Decision", decisionStatus: "Decision Status", totalScore: "Total Score", summary: "Summary" }
+    : { source: "来源", decision: "决策", decisionStatus: "决策状态", totalScore: "总分", summary: "总结" };
+  const list = (items) => (items.length ? items.map((item) => `- ${item}`).join("\n") : `- ${emptyText}`);
 
   return `# ${title}
 
-- Source: ${sourceLabel}
-- Decision: ${review.decision}
-- Total Score: ${review.totalScore}
-- Summary: ${review.summary}
+- ${labels.source}: ${sourceLabel}
+- ${labels.decision}: ${review.decision}
+- ${labels.decisionStatus}: ${review.decisionStatus}
+- ${labels.totalScore}: ${review.totalScore}
+- ${labels.summary}: ${review.summary}
 
 ## Dimension Scores
 
@@ -283,7 +420,7 @@ ${dimensions}
 
 | Gate | Status | Reason | Evidence |
 | --- | --- | --- | --- |
-${gates || "| 无 | - | - | - |"}
+${gates || `| ${emptyText} | - | - | - |`}
 
 ## Risks
 
@@ -307,6 +444,7 @@ async function main() {
   const options = parseArgs(process.argv.slice(2));
   const rootDir = path.resolve(options.root || process.cwd());
   const command = options.command || "spec_review";
+  const lang = normalizeLang(options.lang);
 
   if (options.help) {
     console.log(usage());
@@ -315,6 +453,11 @@ async function main() {
 
   if (command === "init") {
     await initProject(rootDir);
+    return;
+  }
+
+  if (command === "install_global") {
+    await installGlobal(options);
     return;
   }
 
@@ -333,7 +476,7 @@ async function main() {
         changeDir: null,
         requirement: (await Promise.all(options.files.map((file) => readFileBlock(resolveFromRoot(file, rootDir))))).join("\n\n---\n\n"),
       };
-  const customSkills = await readSkills(options.skillsDir, rootDir);
+  const customSkills = await readSkills(options.skillsDir, rootDir, lang);
   const codeDiff = command === "code_review" ? await readCodeDiff(options, rootDir) : null;
 
   if (codeDiff && !codeDiff.content) {
@@ -346,15 +489,17 @@ async function main() {
         codeDiff: codeDiff.content,
         customSkills,
         diffLabel: codeDiff.label,
+        lang,
       })
     : buildPrompt({
         requirement: source.requirement,
         flow,
         customSkills,
         projectPath: options.projectPath ? resolveFromRoot(options.projectPath, rootDir) : "",
+        lang,
       });
 
-  const result = await runCodex(prompt);
+  const result = await runReviewPrompt(prompt, options);
   const structuredOutput = result.fileOutput || result.stdout;
 
   if (!structuredOutput) {
@@ -362,7 +507,7 @@ async function main() {
   }
 
   const { payload, repaired } = extractJsonPayload(structuredOutput);
-  const review = normalizeReview(payload, flow);
+  const review = normalizeReview(payload, flow, lang);
   const defaultOut = options.change
     ? path.join(source.changeDir, command === "code_review" ? "code-review.json" : "spec-review.json")
     : path.join(rootDir, ".runtime-logs", "openspec-spec-review.json");
@@ -374,6 +519,7 @@ async function main() {
     diff: codeDiff?.label,
     rootDir,
     flow,
+    lang,
     repaired,
     review,
     rawOutput: structuredOutput,
@@ -388,7 +534,8 @@ async function main() {
     toMarkdownReport({
       review,
       sourceLabel: codeDiff ? `${String(output.source)} + ${codeDiff.label}` : String(output.source),
-      title: command === "code_review" ? "Code Review Report" : "Spec Review Report",
+      title: command === "code_review" ? (lang === "en" ? "Code Review Report" : "代码评审报告") : (lang === "en" ? "Spec Review Report" : "规格评审报告"),
+      lang,
     }),
     "utf8",
   );
@@ -398,7 +545,7 @@ async function main() {
   console.log(`JSON: ${outputPath}`);
   console.log(`Report: ${reportPath}`);
 
-  if (options.strict && review.decision !== "准入") {
+  if (options.strict && review.decisionStatus !== "pass") {
     process.exitCode = 1;
   }
 }

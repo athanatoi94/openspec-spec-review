@@ -24,3 +24,5 @@ Summarize:
 - Full report path
 
 Do not merge or finalize until the code review gate passes or the user explicitly overrides it.
+
+For English output, add `--lang en --skills review-skills-en`.

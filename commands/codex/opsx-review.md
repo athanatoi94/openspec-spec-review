@@ -24,3 +24,8 @@ npm run openspec:spec-review -- --change <change-id> --flow <flow> --skills revi
 ## Gate Rule
 
 If the command exits non-zero, do not proceed to implementation. Ask the user to update the spec first.
+
+
+## Language
+
+For English output, add `--lang en --skills review-skills-en`.

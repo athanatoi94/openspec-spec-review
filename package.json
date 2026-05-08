@@ -1,6 +1,6 @@
 {
-  "name": "@business-orbit/opsx-review",
-  "version": "0.1.0",
+  "name": "@athanatoi94/opsx-review",
+  "version": "0.2.0",
   "description": "OpenSpec-style AI spec quality review gate for spec coding workflows.",
   "type": "module",
   "bin": {
@@ -10,12 +10,16 @@
     "bin/",
     "lib/",
     "review-skills/",
+    "review-skills-en/",
     "commands/",
     "README.md"
   ],
   "scripts": {
     "check": "node --check bin/opsx-review.mjs && node --check lib/review-core.mjs",
-    "pack:dry": "npm pack --dry-run"
+    "pack:dry": "npm pack --dry-run",
+    "openspec:review": "opsx-review",
+    "openspec:spec-review": "opsx-review spec_review",
+    "openspec:code-review": "opsx-review code_review"
   },
   "engines": {
     "node": ">=18"
@@ -29,9 +33,12 @@
     "codex",
     "claude"
   ],
-  "author": "Business Orbit",
+  "author": "athanatoi94",
   "license": "UNLICENSED",
   "publishConfig": {
     "access": "public"
+  },
+  "devDependencies": {
+    "@athanatoi94/opsx-review": "^0.1.0"
   }
 }

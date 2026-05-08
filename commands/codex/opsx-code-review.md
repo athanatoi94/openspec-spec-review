@@ -26,3 +26,8 @@ npm run openspec:code-review -- --change <change-id> --diff <path> --skills revi
 ## Gate Rule
 
 If the command exits non-zero, do not merge or finalize the code change until the blocking issues are fixed or the user explicitly overrides the gate.
+
+
+## Language
+
+For English output, add `--lang en --skills review-skills-en`.
