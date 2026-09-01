@@ -1,0 +1,4 @@
+interface:
+  display_name: "OPSX Minimal Change"
+  short_description: "Enforce small, safe, compatible code changes."
+  default_prompt: "Use $opsx-minimal-change to make the smallest safe change with explicit tests and country-impact checks."

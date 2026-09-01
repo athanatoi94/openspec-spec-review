@@ -4,8 +4,10 @@ OpenSpec-style AI review gates for Spec Coding workflows.
 
 It provides two focused gates:
 
-- `/opsx:spec_review`: reviews an OpenSpec design spec before implementation.
-- `/opsx:code_review`: reviews code changes against the approved OpenSpec change.
+- `/prompts:opsx-spec-review`: reviews an OpenSpec design spec before implementation in Codex CLI.
+- `/prompts:opsx-code-review`: reviews code changes against the approved OpenSpec change in Codex CLI.
+- `/prompts:opsx-ci`: runs deterministic CI checks for a change in Codex CLI.
+- `/prompts:opsx-approve-plan`: optional local acknowledgement only; it is not a multi-person approval gate.
 
 Both gates support Chinese and English output via `--lang zh|en` and produce:
 
@@ -53,7 +55,10 @@ This installs global command templates for supported tools where possible:
 ```text
 ~/.cursor/commands/opsx-spec-review.md
 ~/.cursor/commands/opsx-code-review.md
+~/.codex/prompts/opsx-propose.md
+~/.codex/prompts/opsx-apply.md
 ~/.codex/prompts/opsx-spec-review.md
+~/.codex/prompts/opsx-ci.md
 ~/.codex/prompts/opsx-code-review.md
 ~/.claude/commands/opsx-spec-review.md
 ~/.claude/commands/opsx-code-review.md
@@ -67,11 +72,25 @@ npm install -D @athanatoi94/opsx-review
 npx opsx-review init
 ```
 
+Install only the command templates for the tool your team uses:
+
+```bash
+npx opsx-review init --tools codex
+npx opsx-review init --tools cursor
+npx opsx-review init --tools claude
+```
+
+When `--tools codex` is selected, the reusable `opsx-minimal-change` Skill is also installed at `.codex/skills/opsx-minimal-change/`.
+
+Multiple tools are comma-separated (`--tools codex,claude`). The review skills and npm scripts are shared and are installed for every selection. When `--tools` is omitted, all supported command templates are installed for backward compatibility.
+
 Then run either the project scripts or the global CLI:
 
 ```bash
 npm run openspec:spec-review -- --change add-dark-mode --flow requirement --strict
 npm run openspec:code-review -- --change add-dark-mode --base main --strict
+ npm run openspec:approve-plan -- --change add-dark-mode --by "Alice" --confirm
+ npm run openspec:ci -- --change add-dark-mode --profile customerprod --strict
 opsx-review spec_review --change add-dark-mode --flow requirement --strict
 opsx-review code_review --change add-dark-mode --base main --strict
 ```
@@ -80,11 +99,15 @@ opsx-review code_review --change add-dark-mode --base main --strict
 
 After `opsx-review init`, project-level command templates are installed for Codex, Claude, and Cursor.
 
-Codex / Claude commands:
+Codex commands:
 
 ```text
-/opsx:spec_review <change-id> [requirement|technical|testcase]
-/opsx:code_review <change-id> [--base <ref>|--staged|--diff <path>]
+/prompts:opsx-propose <change-id> [description]
+/prompts:opsx-apply <change-id>
+/prompts:opsx-spec-review <change-id> [requirement|technical|testcase]
+/prompts:opsx-ci <change-id>
+/prompts:opsx-code-review <change-id> [--base <ref>|--staged|--diff <path>]
+/prompts:opsx-ci <change-id>
 ```
 
 Cursor commands use hyphenated names because Cursor command names come from `.cursor/commands/*.md` filenames:
@@ -94,7 +117,7 @@ Cursor commands use hyphenated names because Cursor command names come from `.cu
 /opsx-code-review <change-id> [--base <ref>|--staged|--diff <path>]
 ```
 
-`/opsx:review` and `/opsx-review` remain compatibility aliases for spec review. For English output, add `--lang en`.
+`/prompts:opsx-review` remains a compatibility alias for spec review. For English output, add `--lang en`.
 
 ## Spec Review
 
@@ -236,7 +259,29 @@ hold         Gate should not pass yet.
 
 `review.decision` is localized for humans, for example `准入` in Chinese or `Pass` in English.
 
-## Version 0.2.0
+## One-command delivery loop
+
+After `opsx-review init --tools codex` in a project, the developer-facing interface in Codex CLI is only `/prompts:opsx-*`. The npm commands below are implementation details used by those prompts; developers do not need to type them directly.
+
+```bash
+# 1. AI quality review of proposal/design (optional but recommended)
+/prompts:opsx-spec-review <change-id> technical
+
+# 2. AI implementation; for a solo developer, /prompts:opsx-apply is the approval-to-implement action
+/prompts:opsx-apply <change-id>
+
+# 3. AI-orchestrated CI/test gate
+/prompts:opsx-ci <change-id>
+
+# 4. AI first code review
+/prompts:opsx-code-review <change-id>
+
+# 5. Human final code review and merge (manual; no CLI bypass)
+```
+
+The optional acknowledgement command is not part of the normal developer flow. For multi-person technical review, use the repository's PR/DevOps approval rules. `/prompts:opsx-ci` records reproducible test evidence and `/prompts:opsx-code-review` produces the AI first-review report. Human review remains the final merge gate.
+
+## Version 0.3.0
 
 This version adds Cursor command templates, one-time global install, packaged default review skills, and DeepSeek/OpenAI-compatible runners.
 
@@ -254,4 +299,3 @@ Publish as public scoped package:
 ```bash
 npm publish --access public
 ```
-

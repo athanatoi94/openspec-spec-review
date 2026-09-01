@@ -1,11 +1,11 @@
-# /opsx:code_review
+# /prompts:opsx-code-review
 
 Review code changes against an OpenSpec change.
 
 ## Usage
 
 ```text
-/opsx:code_review <change-id> [--base <ref>|--staged|--diff <path>]
+/prompts:opsx-code-review <change-id> [--base <ref>|--staged|--diff <path>]
 ```
 
 ## Instructions
@@ -13,6 +13,8 @@ Review code changes against an OpenSpec change.
 1. Identify the target change id from the user input.
 2. Identify the diff source; default to `--base main` when the user does not specify one.
 3. Run one of:
+
+Internally run:
 
 ```bash
 npm run openspec:code-review -- --change <change-id> --base main --skills review-skills --strict

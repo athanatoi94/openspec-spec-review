@@ -1,11 +1,11 @@
-# /opsx:spec_review
+# /prompts:opsx-spec-review
 
 Review an OpenSpec design spec before implementation.
 
 ## Usage
 
 ```text
-/opsx:spec_review <change-id> [requirement|technical|testcase]
+/prompts:opsx-spec-review <change-id> [requirement|technical|testcase]
 ```
 
 ## Instructions
@@ -13,6 +13,8 @@ Review an OpenSpec design spec before implementation.
 1. Identify the target change id from the user input.
 2. Identify the review flow; default to `requirement` if omitted.
 3. Run:
+
+Internally run:
 
 ```bash
 npm run openspec:spec-review -- --change <change-id> --flow <flow> --skills review-skills --strict

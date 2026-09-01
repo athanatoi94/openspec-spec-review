@@ -26,18 +26,22 @@ const execFileAsync = promisify(execFile);
 
 function usage() {
   return `Usage:
-  opsx-review init [--root <dir>]
+  opsx-review init [--root <dir>] [--tools cursor,codex,claude,deepseek]
   opsx-review install-global [--tools cursor,codex,claude,deepseek]
   opsx-review spec_review --change <change-id> [--flow requirement|technical|testcase]
   opsx-review code_review --change <change-id> [--base <ref>] [--head <ref>]
+  opsx-review approve_plan --change <change-id> --by <reviewer> [--note <text>] [--confirm]
+  opsx-review ci --change <change-id> [--profile customerprod] [--strict]
   opsx-review --change <change-id> [--flow requirement|technical|testcase]
   opsx-review --file <path> [--flow requirement|technical|testcase]
 
 Options:
-  init                 Install command templates, skills, and npm script into target root.
+  init                 Install selected command templates, skills, and npm script into target root.
   install-global       Install user-level command templates when supported by the tool.
   spec_review          Review OpenSpec documents before implementation.
   code_review          Review code changes against an OpenSpec change.
+  approve_plan         Record explicit human approval for proposal/design before apply.
+  ci                   Run deterministic CI checks and write evidence for the change.
   --tools <list>       Tools for install-global. Defaults to cursor,codex,claude,deepseek.
   --change <id>        Review openspec/changes/<id> as one spec bundle.
   --file <path>        Review a single markdown/text file. Can be repeated.
@@ -69,6 +73,8 @@ function parseArgs(argv) {
     else if (["install-global", "global-init", "init-global"].includes(arg)) options.command = "install_global";
     else if (["spec_review", "spec-review", "review"].includes(arg)) options.command = "spec_review";
     else if (["code_review", "code-review"].includes(arg)) options.command = "code_review";
+    else if (["approve_plan", "approve-plan"].includes(arg)) options.command = "approve_plan";
+    else if (arg === "ci") options.command = "ci";
     else if (arg === "--help" || arg === "-h") options.help = true;
     else if (arg === "--strict") options.strict = true;
     else if (arg === "--staged") options.staged = true;
@@ -89,6 +95,10 @@ function parseArgs(argv) {
     else if (arg === "--api-base") options.apiBase = argv[++index];
     else if (arg === "--api-key") options.apiKey = argv[++index];
     else if (arg === "--model") options.model = argv[++index];
+    else if (arg === "--by") options.reviewer = argv[++index];
+    else if (arg === "--note") options.note = argv[++index];
+    else if (arg === "--profile") options.profile = argv[++index];
+    else if (arg === "--confirm") options.confirm = true;
     else throw new Error(`未知参数：${arg}`);
   }
 
@@ -280,36 +290,91 @@ async function writePackageScript(rootDir) {
   pkg.scripts["openspec:review"] ||= "opsx-review";
   pkg.scripts["openspec:spec-review"] ||= "opsx-review spec_review";
   pkg.scripts["openspec:code-review"] ||= "opsx-review code_review";
+  pkg.scripts["openspec:approve-plan"] ||= "opsx-review approve_plan";
+  pkg.scripts["openspec:ci"] ||= "opsx-review ci";
   await writeFile(packagePath, `${JSON.stringify(pkg, null, 2)}\n`, "utf8");
 }
 
-async function initProject(rootDir) {
+async function initProject(rootDir, selectedTools) {
   await mkdir(path.join(rootDir, "review-skills"), { recursive: true });
   await mkdir(path.join(rootDir, "openspec"), { recursive: true });
-  await mkdir(path.join(rootDir, ".codex", "prompts"), { recursive: true });
-  await mkdir(path.join(rootDir, ".claude", "commands"), { recursive: true });
-  await mkdir(path.join(rootDir, ".cursor", "commands"), { recursive: true });
 
   await copyDirectory(path.join(PACKAGE_DIR, "review-skills"), path.join(rootDir, "review-skills"));
   await copyDirectory(path.join(PACKAGE_DIR, "review-skills-en"), path.join(rootDir, "review-skills-en"));
-  await copyFile(path.join(PACKAGE_DIR, "commands", "codex", "opsx-review.md"), path.join(rootDir, ".codex", "prompts", "opsx-review.md"));
-  await copyFile(path.join(PACKAGE_DIR, "commands", "codex", "opsx-spec-review.md"), path.join(rootDir, ".codex", "prompts", "opsx-spec-review.md"));
-  await copyFile(path.join(PACKAGE_DIR, "commands", "codex", "opsx-code-review.md"), path.join(rootDir, ".codex", "prompts", "opsx-code-review.md"));
-  await copyFile(path.join(PACKAGE_DIR, "commands", "claude", "opsx-review.md"), path.join(rootDir, ".claude", "commands", "opsx-review.md"));
-  await copyFile(path.join(PACKAGE_DIR, "commands", "claude", "opsx-spec-review.md"), path.join(rootDir, ".claude", "commands", "opsx-spec-review.md"));
-  await copyFile(path.join(PACKAGE_DIR, "commands", "claude", "opsx-code-review.md"), path.join(rootDir, ".claude", "commands", "opsx-code-review.md"));
-  await copyFile(path.join(PACKAGE_DIR, "commands", "cursor", "opsx-review.md"), path.join(rootDir, ".cursor", "commands", "opsx-review.md"));
-  await copyFile(path.join(PACKAGE_DIR, "commands", "cursor", "opsx-spec-review.md"), path.join(rootDir, ".cursor", "commands", "opsx-spec-review.md"));
-  await copyFile(path.join(PACKAGE_DIR, "commands", "cursor", "opsx-code-review.md"), path.join(rootDir, ".cursor", "commands", "opsx-code-review.md"));
+  const commandTargets = {
+    codex: [".codex", "prompts"],
+    claude: [".claude", "commands"],
+    cursor: [".cursor", "commands"],
+  };
+  for (const tool of ["codex", "claude", "cursor"]) {
+    if (!selectedTools.has(tool)) continue;
+    const targetDir = path.join(rootDir, ...commandTargets[tool]);
+    await mkdir(targetDir, { recursive: true });
+    await copyCommandSet(tool, targetDir);
+  }
+  if (selectedTools.has("codex")) {
+    await copyDirectory(path.join(PACKAGE_DIR, "skills", "opsx-minimal-change"), path.join(rootDir, ".codex", "skills", "opsx-minimal-change"));
+  }
   await writeFile(
     path.join(rootDir, "openspec", "OPSX_REVIEW.md"),
-    `# OPSX Review\n\nThis project is configured to use \`opsx-review\` as OpenSpec review gates.\n\nFor English reports, add \`--lang en --skills review-skills-en\`.\n\n## Spec Review\n\n\`/opsx:spec_review\` reviews OpenSpec documents before implementation.\n\n\`\`\`bash\nnpm run openspec:spec-review -- --change <change-id> --flow requirement --skills review-skills --strict\n\`\`\`\n\n## Code Review\n\n\`/opsx:code_review\` reviews code changes against the OpenSpec change.\n\n\`\`\`bash\nnpm run openspec:code-review -- --change <change-id> --base main --skills review-skills --strict\n\`\`\`\n`,
+    `# OPSX Review\n\nThis project is configured to use Codex slash commands as the developer-facing OpenSpec workflow. The npm package is an implementation detail invoked by those prompts.\n\n## Flow\n\n\`/prompts:opsx-propose <change-id>\`\n\n\`/prompts:opsx-apply <change-id>\`\n\n\`/prompts:opsx-spec-review <change-id> technical\` (optional)\n\n\`/prompts:opsx-ci <change-id>\`\n\n\`/prompts:opsx-code-review <change-id>\`\n\nHuman review and merge remain mandatory.\n`,
     "utf8",
   );
   await writePackageScript(rootDir);
 
   console.log(`Installed opsx-review into ${rootDir}`);
   console.log("Try: npm run openspec:spec-review -- --help");
+}
+
+async function recordPlanApproval(options, rootDir) {
+  if (!options.change) throw new Error("approve_plan 需要提供 --change。");
+  if (!options.reviewer) throw new Error("approve_plan 需要提供 --by <reviewer>。");
+  if (!options.confirm) throw new Error("approve_plan 需要显式提供 --confirm，表示人工已审核 proposal/design。");
+  const changeDir = path.join(rootDir, "openspec", "changes", options.change);
+  const proposal = path.join(changeDir, "proposal.md");
+  const design = path.join(changeDir, "design.md");
+  if (!(await pathExists(proposal)) || !(await pathExists(design))) {
+    throw new Error(`未找到完整技术方案：${changeDir}（需要 proposal.md 和 design.md）。`);
+  }
+  const approval = {
+    change: options.change,
+    reviewer: options.reviewer,
+    note: options.note || "",
+    approvedAt: new Date().toISOString(),
+    basis: ["proposal.md", "design.md"],
+  };
+  await mkdir(changeDir, { recursive: true });
+  await writeFile(path.join(changeDir, "plan-approval.json"), `${JSON.stringify(approval, null, 2)}\n`, "utf8");
+  console.log(`Plan approved by ${options.reviewer}`);
+  console.log(`Evidence: ${path.join(changeDir, "plan-approval.json")}`);
+}
+
+async function runCommand(command, args, rootDir, label) {
+  console.log(`[CI] ${label}: ${command} ${args.join(" ")}`);
+  const result = await execFileAsync(command, args, { cwd: rootDir, maxBuffer: 40 * 1024 * 1024 });
+  return { label, command, args, stdout: result.stdout || "", stderr: result.stderr || "", status: "pass" };
+}
+
+async function runCi(options, rootDir) {
+  if (!options.change) throw new Error("ci 需要提供 --change。");
+  const changeDir = path.join(rootDir, "openspec", "changes", options.change);
+  const profile = options.profile || "customerprod";
+  const checks = [];
+  try {
+    if (profile === "customerprod") {
+      checks.push(await runCommand("mvn", ["-pl", "test", "-am", "test", "-DskipTests=false", "-DisSkipUnitTest=false", "-DisSkipIntegrationTest=false"], rootDir, "maven-test"));
+    } else {
+      checks.push(await runCommand("npm", ["test"], rootDir, "npm-test"));
+    }
+  } catch (error) {
+    checks.push({ label: "build-or-test", status: "fail", error: error.message, stdout: error.stdout || "", stderr: error.stderr || "" });
+  }
+  const report = { change: options.change, profile, generatedAt: new Date().toISOString(), checks, decision_status: checks.every((item) => item.status === "pass") ? "pass" : "hold", note: "Deterministic CI evidence; run code_review for AI first review." };
+  await mkdir(changeDir, { recursive: true });
+  await writeFile(path.join(changeDir, "ci-report.json"), `${JSON.stringify(report, null, 2)}\n`, "utf8");
+  console.log(`CI decision: ${report.decision_status}`);
+  console.log(`Evidence: ${path.join(changeDir, "ci-report.json")}`);
+  if (options.strict && report.decision_status !== "pass") process.exitCode = 1;
 }
 
 async function installGlobal(options) {
@@ -452,13 +517,31 @@ async function main() {
   }
 
   if (command === "init") {
-    await initProject(rootDir);
+    await initProject(rootDir, parseTools(options.tools));
     return;
   }
 
   if (command === "install_global") {
     await installGlobal(options);
     return;
+  }
+
+  if (command === "approve_plan") {
+    await recordPlanApproval(options, rootDir);
+    return;
+  }
+
+  if (command === "ci") {
+    await runCi(options, rootDir);
+    return;
+  }
+
+  if (command === "code_review" && options.change && options.strict) {
+    const changeDir = path.join(rootDir, "openspec", "changes", options.change);
+    const ciPath = path.join(changeDir, "ci-report.json");
+    if (!(await pathExists(ciPath))) throw new Error("AI code review blocked：未找到 ci-report.json，请先执行 opsx-review ci。");
+    const ciReport = JSON.parse(await readFile(ciPath, "utf8"));
+    if (ciReport.decision_status !== "pass") throw new Error("AI code review blocked：ci-report.json 未通过 CI gate。");
   }
 
   if (command === "code_review" && !options.change) {

@@ -1,6 +1,6 @@
 {
   "name": "@athanatoi94/opsx-review",
-  "version": "0.2.0",
+  "version": "0.3.1",
   "description": "OpenSpec-style AI spec quality review gate for spec coding workflows.",
   "type": "module",
   "bin": {
@@ -10,6 +10,7 @@
     "bin/",
     "lib/",
     "review-skills/",
+    "skills/",
     "review-skills-en/",
     "commands/",
     "README.md"
